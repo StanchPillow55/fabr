@@ -5,6 +5,7 @@ use crate::now_utc;
 use crate::state::{append_log, clean_message, is_terminal, pending_tail, question_open, stage_label, state_name, suspended_now};
 use crate::store::mutate;
 use crate::tools;
+use crate::tools_contract::{self, ExternalReplay};
 use crate::verify::{self, CheckOutcome};
 use fabr_core::FabrError;
 use fabr_core::taskrec::{
@@ -16,7 +17,18 @@ use std::time::Duration;
 
 pub const MAX_STAGE_ERRORS: u32 = 3;
 pub const SUPPORTED_TOOLS: [&str; 3] = ["read_file", "write_file", "list_dir"];
-const TOOL_LINE_PREFIXES: [&str; 3] = ["read_file ", "write_file ", "list_dir "];
+const TOOL_LINE_PREFIXES: [&str; 10] = [
+    "read_file ",
+    "write_file ",
+    "list_dir ",
+    "recall_preferences ",
+    "propose_memory ",
+    "confirm_memory ",
+    "delete_memory ",
+    "bright_data_search ",
+    "bright_data_extract ",
+    "external ",
+];
 
 pub struct Ctl {
     pub board: Arc<Board>,
@@ -61,7 +73,7 @@ fn check_approval(rec: &TaskRecord) -> Result<Option<&'static str>, FabrError> {
 
 pub fn validate_plan(meta: &PlanMeta) -> Result<(), FabrError> {
     for tool in &meta.tools {
-        if !SUPPORTED_TOOLS.contains(&tool.as_str()) {
+        if !(SUPPORTED_TOOLS.contains(&tool.as_str()) || tools_contract::executable_name(tool)) {
             return Err(FabrError::BadRequest(format!("unsupported tool {tool}")));
         }
     }
@@ -466,16 +478,30 @@ fn plan_stage(
     let mut view = rec.clone();
     view.step = Some(Step::Plan);
     mark(ctl, node_dir, record_path, &view, Activity::Model);
-    let draft = model.plan(&rec.title, &rec.spec, &rec.success, note.as_deref(), &answers_text(rec))?;
+    let keys = tools_contract::load_sponsor_keys(ctl.board.space());
+    let tool_view = tools_contract::planner_view(&keys);
+    let draft = model.plan_with_tools(&tool_view, &rec.title, &rec.spec, &rec.success, note.as_deref(), &answers_text(rec))?;
     if draft.plan.trim().is_empty() || draft.checks.is_empty() {
         return Err(FabrError::BadRequest("plan is incomplete".into()));
     }
-    let meta = PlanMeta {
+    let mut meta = PlanMeta {
         reversibility: Some(draft.reversibility),
         tools: draft.tools,
         assumptions: Vec::new(),
         checks: draft.checks.into_iter().map(|c| Check { cmd: c.cmd, args: c.args }).collect(),
+        bound_actions: Vec::new(),
     };
+    for bound in model.planned_bounds() {
+        tools_contract::bind_action(&mut meta, &bound.tool, &bound.params)?;
+    }
+    for tool in &meta.tools {
+        if !tools_contract::offered(tool, &keys) {
+            return Err(FabrError::BadRequest(format!("unsupported tool {tool}")));
+        }
+        if tools_contract::must_bind(tool) && !meta.bound_actions.iter().any(|action| action.tool == *tool) {
+            return Err(FabrError::BadRequest(format!("plan must bind parameters for {tool}")));
+        }
+    }
     validate_plan(&meta)?;
     if !draft.spec.trim().is_empty() {
         rec.spec = draft.spec;
@@ -518,17 +544,38 @@ fn execute_stage(
         forget(ctl, rec, record_path);
         return Ok(());
     }
+    if let Some(msg) = tools_contract::unresolved_external_message(&rec.log) {
+        park_unknown(rec, &msg);
+        persist(record_path, rec, base)?;
+        mark(ctl, node_dir, record_path, rec, Activity::Tool);
+        return Ok(());
+    }
     mark(ctl, node_dir, record_path, rec, Activity::Model);
-    let calls = model.execute(&rec.title, &rec.spec, &rec.plan)?;
+    let fabric_space = ctl.board.space();
+    let keys = tools_contract::load_sponsor_keys(fabric_space);
+    let approved = rec.plan_meta.as_ref().map(|m| m.tools.clone()).unwrap_or_default();
+    let granted = rec.grants.granted.clone();
+    let callable = tools_contract::model_callable(&keys, &granted, &approved);
+    let calls = model.execute_advertised(&rec.title, &rec.spec, &rec.plan, &tools_contract::to_advertised(&callable))?;
     for call in calls {
+        let params = tools_contract::call_params(&call);
+        let bound = rec.plan_meta.as_ref().map(|m| m.bound_actions.clone()).unwrap_or_default();
+        tools_contract::execution_allowed(&call.name, &keys, &granted, &approved, &bound, &params)?;
         if call.name == "write_file" && log_has_write(&rec.log, &call.path) {
             continue;
         }
-        mark(ctl, node_dir, record_path, rec, Activity::Tool);
-        let message = apply_tool(node_dir, &call)?;
-        append_log(&mut rec.log, "execute", &message);
-        persist(record_path, rec, base)?;
-        mark(ctl, node_dir, record_path, rec, Activity::Tool);
+        if tools_contract::must_bind(&call.name) {
+            match run_external_tool(node_dir, fabric_space, record_path, rec, base, &call, &params)? {
+                ExternalReplay::DoNotReplay => return Ok(()),
+                ExternalReplay::Dispatch => {}
+            }
+        } else {
+            mark(ctl, node_dir, record_path, rec, Activity::Tool);
+            let message = apply_tool(node_dir, fabric_space, &rec.id, &call)?;
+            append_log(&mut rec.log, "execute", &message);
+            persist(record_path, rec, base)?;
+            mark(ctl, node_dir, record_path, rec, Activity::Tool);
+        }
         if rec.requests.cancel {
             return Ok(());
         }
@@ -541,18 +588,93 @@ fn execute_stage(
     Ok(())
 }
 
+fn park_unknown(rec: &mut TaskRecord, message: &str) {
+    append_log(&mut rec.log, "execute", message);
+    append_log(&mut rec.log, "execute", "reconciliation required; external result is UNKNOWN");
+    rec.step = Some(Step::Evaluate);
+    rec.verdict = None;
+}
+
+/// Runs one external tool. `DoNotReplay` means the outcome is UNKNOWN and later tools must not run.
+fn run_external_tool(
+    node_dir: &Path,
+    fabric_space: &Path,
+    record_path: &Path,
+    rec: &mut TaskRecord,
+    base: &mut TaskRecord,
+    call: &crate::model::ToolCall,
+    params: &serde_json::Value,
+) -> Result<ExternalReplay, FabrError> {
+    let id = tools_contract::invocation_id(&rec.id, &call.name, params);
+    if tools_contract::external_replay(&rec.log, &id, tools_contract::Idempotency::Never) == ExternalReplay::DoNotReplay {
+        if let Some(msg) = tools_contract::unresolved_external_message(&rec.log) {
+            park_unknown(rec, &msg);
+            persist(record_path, rec, base)?;
+            return Ok(ExternalReplay::DoNotReplay);
+        }
+        return Err(FabrError::BadRequest(format!("external {} is not replayed", call.name)));
+    }
+    append_log(&mut rec.log, "execute", &tools_contract::external_intent_message(&id, &call.name));
+    persist(record_path, rec, base)?;
+    let report = match crate::connectors::brightdata::retrieve(fabric_space, &call.name, params) {
+        Ok(report) => report,
+        Err(err) => {
+            append_log(&mut rec.log, "execute", &format!("external {id} {} failed {}", call.name, err.message()));
+            persist(record_path, rec, base)?;
+            return Ok(ExternalReplay::Dispatch);
+        }
+    };
+    if let Some(error) = report.error.as_deref()
+        && tools_contract::external_error_is_unknown(error)
+    {
+        park_unknown(rec, &tools_contract::external_unknown_message(&id, &call.name, error));
+        persist(record_path, rec, base)?;
+        return Ok(ExternalReplay::DoNotReplay);
+    }
+    write_research(node_dir, &report.markdown())?;
+    if let Some(error) = &report.error {
+        append_log(&mut rec.log, "execute", &format!("external {id} {} failed {error}", call.name));
+    } else {
+        append_log(&mut rec.log, "execute", &format!("external {id} {} succeeded hits={}", call.name, report.hits.len()));
+    }
+    append_log(&mut rec.log, "execute", &report.log_line());
+    persist(record_path, rec, base)?;
+    Ok(ExternalReplay::Dispatch)
+}
+
+fn write_research(node_dir: &Path, section: &str) -> Result<(), FabrError> {
+    let body = match tools::read_file(node_dir, "research.md") {
+        Ok(existing) if existing.starts_with("source: bright_data") => format!("{existing}\n---\n{section}"),
+        _ => section.to_string(),
+    };
+    tools::write_file(node_dir, "research.md", &body)?;
+    let written = tools::read_file(node_dir, "research.md")?;
+    if written != body {
+        return Err(FabrError::BadRequest("research.md could not be verified".into()));
+    }
+    Ok(())
+}
+
 fn finish_checks(node_dir: &Path, record_path: &Path, ctl: &Ctl, rec: &mut TaskRecord, base: &mut TaskRecord) -> Result<(), FabrError> {
     let checks = rec.plan_meta.as_ref().map(|m| m.checks.clone()).unwrap_or_default();
     mark(ctl, node_dir, record_path, rec, Activity::Check);
     let outcomes = verify::run_checks(node_dir, &checks, Duration::from_secs(ctl.check_timeout_s))?;
     let items = verdict_items(node_dir, rec, &outcomes);
     let checks_pass = !outcomes.is_empty() && outcomes.iter().all(|o| o.pass);
-    let pass = checks_pass && items.iter().all(|item| item.pass);
+    let unknown = tools_contract::log_has_unknown(&rec.log);
+    let pass = checks_pass && items.iter().all(|item| item.pass) && !unknown;
     rec.verdict = Some(Verdict { result: if pass { "pass" } else { "fail" }.into(), at: now_utc(), items });
     rec.state = if pass { State::Succeeded } else { State::Failed };
     rec.step = Some(Step::Learn);
     rec.waiting = false;
-    append_log(&mut rec.log, "evaluate", if pass { "verdict pass" } else { "verdict fail" });
+    let evaluate_line = if pass {
+        "verdict pass"
+    } else if unknown {
+        "verdict fail; external UNKNOWN requires reconciliation"
+    } else {
+        "verdict fail"
+    };
+    append_log(&mut rec.log, "evaluate", evaluate_line);
     persist(record_path, rec, base)?;
     mark(ctl, node_dir, record_path, rec, Activity::Tool);
     Ok(())
@@ -594,22 +716,55 @@ fn assertion_evidence(node_dir: &Path, text: &str, outcome: Option<&CheckOutcome
     }
 }
 
-fn apply_tool(node_dir: &Path, call: &crate::model::ToolCall) -> Result<String, FabrError> {
+fn apply_tool(node_dir: &Path, fabric_space: &Path, task_id: &str, call: &crate::model::ToolCall) -> Result<String, FabrError> {
+    let params = tools_contract::call_params(call);
     match call.name.as_str() {
         "read_file" => {
             let text = tools::read_file(node_dir, &call.path)?;
             Ok(format!("read_file {} ({} bytes)", call.path, text.len()))
         }
         "write_file" => {
-            tools::write_file(node_dir, &call.path, call.content.as_deref().unwrap_or(""))?;
-            Ok(format!("write_file {}", call.path))
+            let path = param_str(&params, "path").unwrap_or(call.path.as_str());
+            let content = param_str(&params, "content").or(call.content.as_deref()).unwrap_or("");
+            tools::write_file(node_dir, path, content)?;
+            let body = tools::read_file(node_dir, path)?;
+            if body != content {
+                return Err(FabrError::BadRequest(format!("write_file {path} could not be verified")));
+            }
+            Ok(format!("write_file {path}"))
         }
         "list_dir" => {
             let names = tools::list_dir(node_dir, &call.path)?;
             Ok(format!("list_dir {} ({})", call.path, names.len()))
         }
+        "recall_preferences" => {
+            let query = param_str(&params, "query").unwrap_or("");
+            let memories = crate::connectors::memory::recall(fabric_space, query)?;
+            Ok(crate::connectors::memory::recall_log(&memories))
+        }
+        "propose_memory" => {
+            let text = param_str(&params, "text").ok_or_else(|| FabrError::BadRequest("missing param text".into()))?;
+            let source = param_str(&params, "source").unwrap_or("explicit");
+            let scope = param_str(&params, "scope").unwrap_or("always");
+            let memory = crate::connectors::memory::propose(fabric_space, text, source, scope, task_id)?;
+            Ok(format!("propose_memory {} proposed", memory.id))
+        }
+        "confirm_memory" => {
+            let id = param_str(&params, "id").ok_or_else(|| FabrError::BadRequest("missing param id".into()))?;
+            let memory = crate::connectors::memory::confirm(fabric_space, id, task_id)?;
+            Ok(format!("confirm_memory {} confirmed", memory.id))
+        }
+        "delete_memory" => {
+            let id = param_str(&params, "id").ok_or_else(|| FabrError::BadRequest("missing param id".into()))?;
+            let memory = crate::connectors::memory::delete(fabric_space, id)?;
+            Ok(format!("delete_memory {} deleted", memory.id))
+        }
         other => Err(FabrError::BadRequest(format!("unknown tool {other}"))),
     }
+}
+
+fn param_str<'a>(params: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
 
 fn log_has_write(log: &str, path: &str) -> bool {

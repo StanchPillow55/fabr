@@ -49,7 +49,7 @@ fn greet_plan() -> PlanDraft {
 }
 
 fn write_call() -> ToolCall {
-    ToolCall { name: "write_file".into(), path: "greet.txt".into(), content: Some("hi".into()) }
+    ToolCall { name: "write_file".into(), path: "greet.txt".into(), content: Some("hi".into()), params: None }
 }
 
 fn record_path(root: &Path) -> PathBuf {
@@ -289,7 +289,7 @@ fn restart_does_not_write_the_file_twice() {
     let root = ws.local_path(&NodeRef { source: "local".into(), path: String::new() }).unwrap();
     let model = ScriptedModel::new(
         greet_plan(),
-        vec![ToolCall { name: "write_file".into(), path: "greet.txt".into(), content: Some("HI-AGAIN".into()) }],
+        vec![ToolCall { name: "write_file".into(), path: "greet.txt".into(), content: Some("HI-AGAIN".into()), params: None }],
     );
     let path = save_one(&ws, "resume");
     let id = load(&path).id.clone();
@@ -305,6 +305,7 @@ fn restart_does_not_write_the_file_twice() {
         tools: vec!["write_file".into()],
         assumptions: Vec::new(),
         checks: vec![taskrec::Check { cmd: "test".into(), args: vec!["-f".into(), "greet.txt".into()] }],
+        bound_actions: Vec::new(),
     });
     let expected = rec.updated_at.clone();
     taskrec::write_record(&path, &rec, Some(&expected)).unwrap();
@@ -678,7 +679,7 @@ impl fabr_agent::Model for CancelsMidRun {
 
     fn execute(&self, _: &str, _: &str, _: &str) -> Result<Vec<ToolCall>, fabr_core::FabrError> {
         edit(&self.path, |r| r.requests.cancel = true);
-        let call = |name: &str| ToolCall { name: "write_file".into(), path: name.into(), content: Some("x".into()) };
+        let call = |name: &str| ToolCall { name: "write_file".into(), path: name.into(), content: Some("x".into()), params: None };
         Ok(vec![call("first.txt"), call("second.txt")])
     }
 }
@@ -722,6 +723,7 @@ fn a_hung_check_is_killed_and_counted_as_a_stage_error() {
             tools: vec![],
             assumptions: vec![],
             checks: vec![taskrec::Check { cmd: "tail".into(), args: vec!["-f".into(), "greet.txt".into()] }],
+            bound_actions: Vec::new(),
         });
     });
     let model = ScriptedModel::new(greet_plan(), vec![]);

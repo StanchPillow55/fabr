@@ -41,12 +41,54 @@ pub struct ToolCall {
     pub name: String,
     pub path: String,
     pub content: Option<String>,
+    /// Extra validated parameters. File tools keep using `path` and `content`.
+    pub params: Option<serde_json::Value>,
+}
+
+/// A tool the model is allowed to call for this task. The schema carries no secrets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdvertisedTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+/// Concrete parameters the planner binds before approval. Values are tool arguments, never credentials.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundDraft {
+    pub tool: String,
+    pub params: serde_json::Value,
 }
 
 pub trait Model {
     fn define(&self, title: &str, context: &str) -> Result<DefineDraft, FabrError>;
     fn plan(&self, title: &str, spec: &str, success: &str, refusal_note: Option<&str>, answers: &str) -> Result<PlanDraft, FabrError>;
     fn execute(&self, title: &str, spec: &str, plan: &str) -> Result<Vec<ToolCall>, FabrError>;
+
+    /// Plan with names, schemas, and enabled/disabled state. The default keeps [`Model::plan`].
+    fn plan_with_tools(
+        &self,
+        tool_view: &str,
+        title: &str,
+        spec: &str,
+        success: &str,
+        refusal_note: Option<&str>,
+        answers: &str,
+    ) -> Result<PlanDraft, FabrError> {
+        let _ = tool_view;
+        self.plan(title, spec, success, refusal_note, answers)
+    }
+
+    /// Execute with the tools advertised for this task. The default calls [`Model::execute`].
+    fn execute_advertised(&self, title: &str, spec: &str, plan: &str, tools: &[AdvertisedTool]) -> Result<Vec<ToolCall>, FabrError> {
+        let _ = tools;
+        self.execute(title, spec, plan)
+    }
+
+    /// Operations whose parameters must be part of the approval. Empty for scripted local plans.
+    fn planned_bounds(&self) -> Vec<BoundDraft> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug)]
@@ -56,6 +98,7 @@ pub struct ScriptedModel {
     executed: AtomicUsize,
     question: Mutex<Option<String>>,
     grants: Mutex<Vec<String>>,
+    bounds: Mutex<Vec<BoundDraft>>,
 }
 
 impl ScriptedModel {
@@ -66,7 +109,13 @@ impl ScriptedModel {
             executed: AtomicUsize::new(0),
             question: Mutex::new(None),
             grants: Mutex::new(Vec::new()),
+            bounds: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_bounds(self, bounds: Vec<BoundDraft>) -> Self {
+        *self.bounds.lock().unwrap_or_else(|p| p.into_inner()) = bounds;
+        self
     }
 
     pub fn with_grants(self, grants: &[&str]) -> Self {
@@ -111,6 +160,10 @@ impl Model for ScriptedModel {
     fn execute(&self, _: &str, _: &str, _: &str) -> Result<Vec<ToolCall>, FabrError> {
         self.executed.fetch_add(1, Ordering::SeqCst);
         Ok(self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    fn planned_bounds(&self) -> Vec<BoundDraft> {
+        self.bounds.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
@@ -248,16 +301,20 @@ impl Model for AnthropicModel {
     }
 
     fn plan(&self, title: &str, spec: &str, success: &str, refusal_note: Option<&str>, answers: &str) -> Result<PlanDraft, FabrError> {
-        let note = refusal_note.unwrap_or("");
-        let prompt = format!(
-            "Task title: {title}\nSpec:\n{spec}\nSuccess:\n{success}\nRefusal note:\n{note}\nUser answers:{answers}\n\
-             Return one JSON object with keys spec, success, plan, assertions, plan_meta. \
-             assertions is a list of objects with id and text. \
-             plan_meta has reversibility (reversible or irreversible), tools (read_file, write_file, list_dir), \
-             and checks (list of objects with cmd and args). checks is argv and must not use a shell. \
-             spec, success, and plan are non-empty strings. \
-             Do not request browser, payment, or network tools."
-        );
+        let view = crate::tools_contract::planner_view(&crate::tools_contract::SponsorKeys::empty());
+        self.plan_with_tools(&view, title, spec, success, refusal_note, answers)
+    }
+
+    fn plan_with_tools(
+        &self,
+        tool_view: &str,
+        title: &str,
+        spec: &str,
+        success: &str,
+        refusal_note: Option<&str>,
+        answers: &str,
+    ) -> Result<PlanDraft, FabrError> {
+        let prompt = plan_prompt(title, spec, success, refusal_note.unwrap_or(""), answers, tool_view);
         let body = serde_json::json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
@@ -270,29 +327,66 @@ impl Model for AnthropicModel {
     }
 
     fn execute(&self, title: &str, spec: &str, plan: &str) -> Result<Vec<ToolCall>, FabrError> {
+        let view = crate::tools_contract::planner_view(&crate::tools_contract::SponsorKeys::empty());
+        let names = advertised_from_view(&view);
+        self.execute_advertised(title, spec, plan, &names)
+    }
+
+    fn execute_advertised(&self, title: &str, spec: &str, plan: &str, tools: &[AdvertisedTool]) -> Result<Vec<ToolCall>, FabrError> {
         let prompt = format!("Title: {title}\nSpec:\n{spec}\nPlan:\n{plan}\nUse tools to apply the plan. Stay inside the node.");
-        let body = serde_json::json!({
-            "model": self.model,
-            "max_tokens": MAX_TOKENS,
-            "tools": [tool_schema("read_file", "Read a file inside the node", false), tool_schema("write_file", "Write a file inside the node", true), tool_schema("list_dir", "List a directory inside the node", false)],
-            "messages": [{"role": "user", "content": prompt}]
-        });
+        let body = execute_body(&self.model, &prompt, tools);
         let value = self.post("execute", body)?;
         tool_calls_of(&value)
     }
 }
 
-fn tool_schema(name: &str, description: &str, with_content: bool) -> serde_json::Value {
-    let mut properties = serde_json::json!({ "path": {"type": "string"} });
-    let mut required = vec!["path"];
-    if with_content {
-        properties["content"] = serde_json::json!({"type": "string"});
-        required.push("content");
-    }
+fn advertised_from_view(view: &str) -> Vec<AdvertisedTool> {
+    view.lines()
+        .filter(|line| line.contains("(enabled)"))
+        .filter_map(|line| {
+            let name = line.trim().trim_start_matches("- ").split(' ').next()?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(AdvertisedTool {
+                name,
+                description: "local file tool".into(),
+                input_schema: serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+            })
+        })
+        .collect()
+}
+
+pub fn plan_prompt(title: &str, spec: &str, success: &str, refusal_note: &str, answers: &str, tool_view: &str) -> String {
+    let network = if tool_view.contains("bright_data_search (enabled)") || tool_view.contains("bright_data_extract (enabled)") {
+        "Network access is only bright_data_search and bright_data_extract, and only for public http pages. Do not request login, paywall, or personal data. Do not invent sources."
+    } else {
+        "Do not request browser, payment, or network tools."
+    };
+    format!(
+        "Task title: {title}\nSpec:\n{spec}\nSuccess:\n{success}\nRefusal note:\n{refusal_note}\nUser answers:{answers}\n\
+         Available tools follow. Each line is a name, enabled or disabled, and an input schema. Disabled tools are not callable. Secret values are not included.\n\
+         {tool_view}\n\
+         Return one JSON object with keys spec, success, plan, assertions, plan_meta. \
+         assertions is a list of objects with id and text. \
+         plan_meta has reversibility (reversible or irreversible), tools (enabled names only), \
+         and checks (list of objects with cmd and args). checks is argv and must not use a shell. \
+         spec, success, and plan are non-empty strings. \
+         {network} \
+         Public product prices may be compared. Payment credentials and checkout authorization stay out of this prompt."
+    )
+}
+
+pub fn execute_body(model: &str, prompt: &str, tools: &[AdvertisedTool]) -> serde_json::Value {
+    let tools: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|tool| serde_json::json!({"name": tool.name, "description": tool.description, "input_schema": tool.input_schema}))
+        .collect();
     serde_json::json!({
-        "name": name,
-        "description": description,
-        "input_schema": {"type": "object", "properties": properties, "required": required}
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "tools": tools,
+        "messages": [{"role": "user", "content": prompt}]
     })
 }
 
@@ -322,7 +416,8 @@ fn tool_calls_of(value: &serde_json::Value) -> Result<Vec<ToolCall>, FabrError> 
         let input = block.get("input").cloned().unwrap_or(serde_json::Value::Null);
         let path = input.get("path").and_then(|p| p.as_str()).unwrap_or("").to_string();
         let content = input.get("content").and_then(|c| c.as_str()).map(str::to_string);
-        calls.push(ToolCall { name, path, content });
+        let params = input.as_object().is_some().then_some(input);
+        calls.push(ToolCall { name, path, content, params });
     }
     Ok(calls)
 }
@@ -415,6 +510,18 @@ mod unit {
         .unwrap();
         assert_eq!(d.grants, vec!["address.zip".to_string(), "name.first".to_string()]);
         assert!(parse_define(r#"{"spec":"s"}"#).unwrap().grants.is_empty());
+    }
+
+    #[test]
+    fn plan_prompt_lists_availability_and_no_secret_path() {
+        let view = crate::tools_contract::planner_view(&crate::tools_contract::SponsorKeys::empty());
+        let prompt = plan_prompt("title", "spec", "success", "", "", &view);
+        assert!(prompt.contains("write_file (enabled)"), "{prompt}");
+        assert!(prompt.contains("bright_data_search (disabled)"), "{prompt}");
+        assert!(prompt.contains("Do not request browser, payment, or network tools."));
+        assert!(!prompt.contains("secrets.toml"));
+        assert!(!prompt.contains("api_key"));
+        assert!(!prompt.contains("Bearer"));
     }
 
     #[test]

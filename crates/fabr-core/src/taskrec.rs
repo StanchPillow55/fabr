@@ -158,6 +158,23 @@ pub struct Check {
     pub args: Vec<String>,
 }
 
+/// One concrete operation covered by the approval digest.
+///
+/// Absent on schema-5 records that predate parameter binding. An empty list is
+/// omitted from the digest so those approvals keep the same hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundAction {
+    pub tool: String,
+    /// Canonical JSON of the resolved parameters.
+    pub params: String,
+    #[serde(default)]
+    pub destination: String,
+    #[serde(default)]
+    pub effect: String,
+    #[serde(default)]
+    pub grant_class: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanMeta {
     #[serde(default)]
@@ -168,6 +185,9 @@ pub struct PlanMeta {
     pub assumptions: Vec<Assumption>,
     #[serde(default)]
     pub checks: Vec<Check>,
+    /// Included in [`approval_digest`] only when non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_actions: Vec<BoundAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -479,6 +499,21 @@ pub fn approval_digest(rec: &TaskRecord) -> String {
             }
             h.update([8]);
         }
+        if !m.bound_actions.is_empty() {
+            h.update([9]);
+            for action in &m.bound_actions {
+                h.update(action.tool.as_bytes());
+                h.update([10]);
+                h.update(action.params.as_bytes());
+                h.update([11]);
+                h.update(action.destination.as_bytes());
+                h.update([12]);
+                h.update(action.effect.as_bytes());
+                h.update([13]);
+                h.update(action.grant_class.as_bytes());
+                h.update([14]);
+            }
+        }
     }
     format!("{:x}", h.finalize())
 }
@@ -709,6 +744,77 @@ mod tests {
         assert_eq!(d1, approval_digest(&rec));
         rec.plan.push_str("\n7. extra step");
         assert_ne!(d1, approval_digest(&rec));
+    }
+
+    #[test]
+    fn empty_bound_actions_keep_the_schema5_digest() {
+        let path = fixtures_dir().join("04-awaiting-approval/project/.fabric-space/tasks/2026-10-24-order-filament.md");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut rec = parse(&text).unwrap();
+        assert_eq!(rec.schema, 5);
+        assert!(rec.plan_meta.as_ref().is_some_and(|m| m.bound_actions.is_empty()));
+        assert!(!text.contains("bound_actions"));
+        let previous = approval_digest(&rec);
+        assert_eq!(previous, legacy_digest(&rec));
+        let again = parse(&render(&rec)).unwrap();
+        assert_eq!(previous, approval_digest(&again));
+        assert!(!render(&rec).contains("bound_actions"));
+
+        let stored = previous.clone();
+        rec.plan_meta.as_mut().unwrap().bound_actions.push(BoundAction {
+            tool: "fo_action".into(),
+            params: "{\"destination\":\"ops@example.test\",\"params\":\"{}\",\"tool\":\"send\"}".into(),
+            destination: "ops@example.test".into(),
+            effect: "external_effect".into(),
+            grant_class: "external_action".into(),
+        });
+        let with_dest = approval_digest(&rec);
+        assert_ne!(stored, with_dest);
+        rec.plan_meta.as_mut().unwrap().bound_actions[0].destination = "other@example.test".into();
+        assert_ne!(with_dest, approval_digest(&rec));
+        rec.plan_meta.as_mut().unwrap().bound_actions[0].params =
+            "{\"destination\":\"other@example.test\",\"params\":\"{}\",\"tool\":\"send\"}".into();
+        assert_ne!(with_dest, approval_digest(&rec));
+        rec.plan_meta.as_mut().unwrap().bound_actions.clear();
+        assert_eq!(stored, approval_digest(&rec));
+        assert_eq!(stored, legacy_digest(&rec));
+    }
+
+    /// The digest recipe from before bound actions existed. Empty bindings must keep matching it.
+    fn legacy_digest(rec: &TaskRecord) -> String {
+        let mut h = Sha256::new();
+        h.update(normalize_section(&rec.spec).as_bytes());
+        h.update([0]);
+        h.update(normalize_section(&rec.success).as_bytes());
+        h.update([0]);
+        h.update(normalize_section(&rec.plan).as_bytes());
+        h.update([0]);
+        for a in &rec.assertions {
+            h.update(a.id.as_bytes());
+            h.update([1]);
+            h.update(a.text.as_bytes());
+            h.update([2]);
+        }
+        h.update([0]);
+        if let Some(m) = &rec.plan_meta {
+            h.update(m.reversibility.as_deref().unwrap_or("").as_bytes());
+            h.update([3]);
+            for t in &m.tools {
+                h.update(t.as_bytes());
+                h.update([4]);
+            }
+            h.update([5]);
+            for c in &m.checks {
+                h.update(c.cmd.as_bytes());
+                h.update([6]);
+                for arg in &c.args {
+                    h.update(arg.as_bytes());
+                    h.update([7]);
+                }
+                h.update([8]);
+            }
+        }
+        format!("{:x}", h.finalize())
     }
 
     #[test]

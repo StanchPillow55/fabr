@@ -1,4 +1,6 @@
 pub mod board;
+pub mod connectors;
+pub mod credentials;
 pub mod lifecycle;
 pub mod link;
 pub mod model;
@@ -8,6 +10,7 @@ pub mod settings;
 pub mod state;
 pub mod store;
 pub mod tools;
+pub mod tools_contract;
 pub mod verify;
 
 pub use lifecycle::{Ctl, advance_with, approval_allows_execute, registry_path, task_path_key};

@@ -162,6 +162,7 @@ fn meta(reversibility: &str, tools: &[&str], assumptions: &[(&str, &str)]) -> Pl
         tools: tools.iter().map(|t| s(t)).collect(),
         assumptions: assumptions.iter().map(|(id, text)| Assumption { rule_id: s(id), text: s(text) }).collect(),
         checks: Vec::new(),
+        bound_actions: Vec::new(),
     }
 }
 
