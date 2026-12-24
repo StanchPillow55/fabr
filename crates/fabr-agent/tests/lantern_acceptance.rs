@@ -1,6 +1,6 @@
 use fabr_agent::lantern::{
-    apply_steering, evaluate_convergence, Checkpoint, ConvergenceOutcome, EffectsLog, EvidenceSource, ExplorationBudget,
-    ExplorationState, HypothesisStatus, LanternGraph, LanternNode, NodeKind, NodeStatus, QuestionStatus, RunLog, SteeringAction,
+    Checkpoint, ConvergenceOutcome, EffectsLog, EvidenceSource, ExplorationBudget, ExplorationState, HypothesisStatus, LanternGraph,
+    LanternNode, NodeKind, NodeStatus, QuestionStatus, RunLog, SteeringAction, apply_steering, evaluate_convergence,
 };
 use fabr_agent::lifecycle::advance;
 use fabr_agent::link::open_reminder;

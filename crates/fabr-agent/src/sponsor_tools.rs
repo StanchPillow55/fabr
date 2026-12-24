@@ -115,8 +115,8 @@ fn dispatch(space: &Path, node_dir: &Path, call: &ToolCall) -> ToolOutcome {
         }
         "localmem_forget" => {
             let id = text(&params, "id").ok_or_else(|| "missing param id".to_string())?;
-            let removed = connectors::localmem::localmem_forget(&connectors::localmem::embeddings_path(node_dir), id)
-                .map_err(|e| e.message())?;
+            let removed =
+                connectors::localmem::localmem_forget(&connectors::localmem::embeddings_path(node_dir), id).map_err(|e| e.message())?;
             Ok(format!("localmem_forget {id} removed={removed}"))
         }
         "bright_data_search" | "bright_data_extract" => bright_data(node_dir, space, &call.name, &params),

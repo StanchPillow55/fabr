@@ -1338,11 +1338,7 @@ fn lantern_record_evaluate(ctl: &Ctl, rec: &TaskRecord) {
                 task_path: rec.id.clone(),
                 started_at: rec.created_at.clone(),
                 ended_at: Some(crate::now_utc()),
-                status: if is_pass {
-                    crate::lantern::RunStatus::Completed
-                } else {
-                    crate::lantern::RunStatus::Failed
-                },
+                status: if is_pass { crate::lantern::RunStatus::Completed } else { crate::lantern::RunStatus::Failed },
                 event_count: 6,
             },
         );
