@@ -9,6 +9,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod anthropic;
+pub use anthropic::AnthropicModel;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftAssertion {
     pub id: String,

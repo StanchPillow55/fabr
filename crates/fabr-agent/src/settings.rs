@@ -43,7 +43,8 @@ pub fn load_agent_settings(dir: &Path) -> Result<AgentSettings, FabrError> {
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    let key = secrets.get("api_key").or_else(|| secrets.get("anthropic_api_key")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let key_name = if provider == "anthropic" { "anthropic_api_key" } else { "api_key" };
+    let key = secrets.get(key_name).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let api_key = Secret::new(key);
     let settings = AgentSettings {
         default_folder,
@@ -65,7 +66,8 @@ pub const DEFAULT_EXECUTE_MAX_TURNS: u32 = 12;
 pub const DEFAULT_EVALUATE_MAX_READS: usize = 6;
 
 pub fn require_ready(s: &AgentSettings) -> Result<(), FabrError> {
-    let steps: &[&str] = &["folder", "model"];
+    let anthropic = s.provider == "anthropic";
+    let steps: &[&str] = if anthropic { &["folder", "api_key", "model"] } else { &["folder", "model"] };
     for step in steps {
         if !s.completed_steps.iter().any(|have| have == step) {
             return Err(FabrError::BadRequest(format!("setup is missing {step}")));
@@ -73,6 +75,9 @@ pub fn require_ready(s: &AgentSettings) -> Result<(), FabrError> {
     }
     if s.model.is_empty() {
         return Err(FabrError::BadRequest("model is required".into()));
+    }
+    if anthropic && s.api_key.is_empty() {
+        return Err(FabrError::BadRequest("api key is required".into()));
     }
     Ok(())
 }

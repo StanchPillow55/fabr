@@ -9,6 +9,8 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 pub const DEFAULT_PROVIDER: &str = "local";
 pub const DEFAULT_LOCAL_BASE_URL: &str = "http://localhost:11434/v1";
+const ANTHROPIC_URL: &str = "https://api.anthropic.com";
+const ANTHROPIC_CHECK_MODEL: &str = "claude-sonnet-5-5";
 const TELEGRAM_URL: &str = "https://api.telegram.org";
 const NO_MESSAGE: &str = "No message arrived in time. Open your bot in Telegram and send it any text.";
 const NO_CONFIRM: &str = "Confirm was not tapped in time. Tap Confirm under the message from your bot.";
@@ -16,13 +18,14 @@ const NO_CONFIRM: &str = "Confirm was not tapped in time. Tap Confirm under the 
 #[derive(Debug, Clone)]
 pub struct Ctx {
     pub home: PathBuf,
+    pub anthropic_url: String,
     pub telegram_url: String,
     pub poll_s: u64,
 }
 
 impl Ctx {
     pub fn new(home: impl Into<PathBuf>) -> Ctx {
-        Ctx { home: home.into(), telegram_url: TELEGRAM_URL.into(), poll_s: 10 }
+        Ctx { home: home.into(), anthropic_url: ANTHROPIC_URL.into(), telegram_url: TELEGRAM_URL.into(), poll_s: 10 }
     }
 
     pub fn from_env() -> Ctx {
@@ -32,6 +35,9 @@ impl Ctx {
             .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let mut c = Ctx::new(home);
+        if let Some(u) = env("FABR_ANTHROPIC_URL") {
+            c.anthropic_url = u;
+        }
         if let Some(u) = env("FABR_TELEGRAM_URL") {
             c.telegram_url = u;
         }
@@ -305,7 +311,7 @@ pub fn secrets_write(ctx: &Ctx, req: SecretsWriteReq) -> Result<SecretsStatus, F
 }
 
 pub fn secrets_status(ctx: &Ctx) -> SecretsStatus {
-    let key = read_secret(ctx, "api_key").or_else(|| read_secret(ctx, "anthropic_api_key"));
+    let key = read_secret(ctx, "anthropic_api_key");
     let token = read_secret(ctx, "telegram_bot_token");
     SecretsStatus {
         anthropic_api_key: key.is_some(),
@@ -343,6 +349,21 @@ fn agent(secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(secs)).build()
 }
 
+fn is_anthropic(ctx: &Ctx) -> bool {
+    settings_read(ctx).is_ok_and(|r| r.settings.provider == "anthropic")
+}
+
+/// One short message, the cheapest way to prove that the key and the model work.
+fn message_call(ctx: &Ctx, key: &str, model: &str, prompt: &str) -> Reply {
+    let req = agent(30)
+        .post(&format!("{}/v1/messages", ctx.anthropic_url.trim_end_matches('/')))
+        .set("x-api-key", key)
+        .set("anthropic-version", "2023-06-01");
+    let body = json!({ "model": model, "max_tokens": 16, "messages": [{ "role": "user", "content": prompt }] });
+    send(req, Some(&body))
+}
+
+const ANTHROPIC_DOWN: &str = "Could not reach Anthropic. Check the internet connection and try again.";
 const TELEGRAM_DOWN: &str = "Could not reach Telegram. Check the internet connection and try again.";
 
 pub fn check_folder(ctx: &Ctx, path: &str) -> Value {
@@ -364,18 +385,37 @@ pub fn check_folder(ctx: &Ctx, path: &str) -> Value {
 }
 
 pub fn check_api_key(ctx: &Ctx) -> Value {
-    let key = read_secret(ctx, "api_key").or_else(|| read_secret(ctx, "anthropic_api_key"));
-    if key.is_none() {
-        return fail("No API key is saved yet. Enter it first.");
+    if !is_anthropic(ctx) {
+        // A local server's key is optional, so only say whether one is saved.
+        let saved = read_secret(ctx, "api_key").or_else(|| read_secret(ctx, "anthropic_api_key")).is_some();
+        return if saved { json!({ "ok": true }) } else { fail("No API key is saved yet. Enter it first.") };
     }
-    json!({ "ok": true })
+    let Some(key) = read_secret(ctx, "anthropic_api_key") else { return fail("No API key is saved yet. Enter it first.") };
+    match message_call(ctx, &key, ANTHROPIC_CHECK_MODEL, "Say ok.") {
+        Reply::Json(200, _) => json!({ "ok": true }),
+        Reply::Json(401, _) => fail("The API key was not accepted"),
+        Reply::Json(c, _) => fail(&format!("Anthropic answered with HTTP {c}. Try again in a moment.")),
+        Reply::Down => fail(ANTHROPIC_DOWN),
+    }
 }
 
-pub fn check_model(_ctx: &Ctx, model: &str) -> Value {
+pub fn check_model(ctx: &Ctx, model: &str) -> Value {
     if model.trim().is_empty() {
         return fail("Model name cannot be empty.");
     }
-    json!({ "ok": true, "reply": format!("Model {model} configured.") })
+    if !is_anthropic(ctx) {
+        return json!({ "ok": true, "reply": format!("Model {model} configured.") });
+    }
+    let Some(key) = read_secret(ctx, "anthropic_api_key") else { return fail("No API key is saved yet. Enter it first.") };
+    match message_call(ctx, &key, model, "Reply with one short line saying hello.") {
+        Reply::Json(200, v) => {
+            let text = v["content"].as_array().and_then(|a| a.iter().find_map(|b| b["text"].as_str())).unwrap_or("").trim().to_string();
+            json!({ "ok": true, "reply": text })
+        }
+        Reply::Json(401, _) => fail("The API key was not accepted"),
+        Reply::Json(c, _) => fail(&format!("Anthropic did not accept that model (HTTP {c}).")),
+        Reply::Down => fail(ANTHROPIC_DOWN),
+    }
 }
 
 pub fn check_connection(base_url: &str) -> Value {
@@ -653,6 +693,36 @@ mod tests {
         let d_empty = tempfile::tempdir().unwrap();
         let c_empty = Ctx::new(d_empty.path());
         assert_eq!(check_api_key(&c_empty)["ok"], false);
+    }
+
+    #[test]
+    fn anthropic_key_and_model_are_checked_against_the_api() {
+        let cloud = |f: &Fake| {
+            let (d, mut c) = ctx(f);
+            c.anthropic_url = f.url.clone();
+            let mut s = settings_read(&c).unwrap().settings;
+            s.provider = "anthropic".into();
+            settings_write(&c, SettingsWriteReq { settings: s }).unwrap();
+            (d, c)
+        };
+        let f = fake(200, vec![]);
+        let (_d, c) = cloud(&f);
+        assert_eq!(check_api_key(&c), json!({ "ok": true }));
+        assert_eq!(check_model(&c, "claude-haiku-5-5"), json!({ "ok": true, "reply": "Hello there." }));
+        {
+            let log = f.log.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert_eq!(log[0].1["key"], "sk-ant-FIXTURE-NOT-REAL");
+            assert_eq!(log[1].1["body"]["model"], "claude-haiku-5-5");
+        }
+
+        let f = fake(401, vec![]);
+        let (_d, mut c) = cloud(&f);
+        assert_eq!(check_api_key(&c), json!({ "ok": false, "reason": "The API key was not accepted" }));
+        c.anthropic_url = "http://127.0.0.1:1".into();
+        let r = check_api_key(&c);
+        assert_eq!(r["ok"], false);
+        assert!(!r.to_string().contains("FIXTURE"));
     }
 
     #[test]
