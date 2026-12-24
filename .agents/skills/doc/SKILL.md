@@ -5,7 +5,7 @@ description: >
   dumped reminder into a task an agent defines, plans, runs and checks. Holds the owner's founding
   input, the twelve design principles, the decisions log, the architecture with a built or planned
   mark for each of the 26 blocks, the pipeline steps and their gates, the file contract (task
-  record schema 4, states, requests, registry, events, settings, check allowlist), the planned
+  record schema 6, states, requests, registry, events, settings, check allowlist), the planned
   Telegram wording, and the four feature waves. Read it for anything about architecture, the task
   lifecycle, grants, fill at the sink, learned preferences, waves, or why a thing is the way it
   is. The code is the source of truth: these files give intent and contracts, and may lag it.

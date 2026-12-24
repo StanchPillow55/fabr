@@ -6,12 +6,12 @@ Delegate itself is not a step. It sets `requests.delegate`, and the orchestrator
 
 | Step | Gate | Actor | Reads | Writes | Built |
 |---|---|---|---|---|---|
-| gather | no | orchestrator | the node folder | `### Gathered` bundle in Context | stub: lists the node's own files, no folder-chain walk |
+| gather | no | orchestrator | the node folder | `### Gathered` bundle in Context | built: the node's own files and the folder chain's skills |
 | define | yes | definer (model) | Context with answers | spec, assertions, `grants.requested`, question | built |
 | plan | no | planner (model) | spec, assertions | plan, `plan_meta` (reversibility, tools, checks), approval digest | built |
 | approve | yes | the user, in the GUI | the defined task | `approval`, `grants.granted` | built; Telegram approval planned |
-| execute | no | executor | plan | log; writes inside the node | built for `read_file`, `write_file`, `list_dir` lines; a model tool loop is planned |
-| evaluate | no | orchestrator | assertions, `plan_meta.checks` | verdict, state succeeded or failed | built as allowlisted checks; a model evaluator is planned |
+| execute | no | executor | plan | log; writes inside the node | built as a model tool loop; an outside effect stops at `final_confirm` |
+| evaluate | no | orchestrator | assertions, `plan_meta.checks` | verdict, state succeeded or failed | built: allowlisted checks, then a model |
 | learn | no | learner | answers, verdict | nothing | stub: logs "deferred" |
 | notify | no | orchestrator | the record | `events.log` line, step cleared | events built; Telegram send planned |
 

@@ -1,6 +1,6 @@
 # Architecture
 
-Fabr keeps one task record per task, as Markdown under `<folder>/.fabric-space/tasks/`. That file is the shared state. The outer loop is gather, define, plan, approve, execute, evaluate, learn, notify. Claude is the planner and the executor inside a step. Sponsor adapters do not write the approval or the task state.
+Fabr keeps one task record per task, as Markdown under `<folder>/.fabric-space/tasks/`. That file is the shared state. The outer loop is gather, define, plan, approve, execute, evaluate, learn, notify. A model, local by default or Claude, is the planner and the executor inside a step. Sponsor adapters do not write the approval or the task state.
 
 ## Tools
 

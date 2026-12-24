@@ -1,6 +1,8 @@
 # Test results
 
-Branch `unified-integration`, 2026-10-25. Commands were run in `/Users/bradleyharaguchi/fabr-unified`.
+A record of one day, kept as evidence. For current numbers run the commands in the README.
+
+Branch `unified-integration`, 2026-10-25.
 
 | Command | Result |
 | --- | --- |
