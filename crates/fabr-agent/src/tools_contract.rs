@@ -678,7 +678,12 @@ fn availability_for(provider: Provider, keys: &SponsorKeys) -> Availability {
     // GSuite resolves its token from env, secrets.toml, OR the token file. Probe
     // the connector so a file-only setup (no env/secret) still reports available.
     if provider == Provider::GSuite && !provider.configured(keys) && crate::connectors::gsuite::access_token().is_some() {
-        return Availability { configured: true, enabled: true, healthy: true, detail: "google token file present; provider health not probed" };
+        return Availability {
+            configured: true,
+            enabled: true,
+            healthy: true,
+            detail: "google token file present; provider health not probed",
+        };
     }
     if provider.configured(keys) {
         Availability { configured: true, enabled: true, healthy: true, detail: "credential present; provider health not probed" }

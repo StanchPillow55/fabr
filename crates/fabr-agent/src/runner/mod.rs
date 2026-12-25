@@ -11,7 +11,7 @@ pub use signal::install as install_signals;
 
 use crate::board::{Activity, Board, Extras};
 use crate::lifecycle::{Ctl, advance_with, apply_redo, task_path_key, trailing_error};
-use crate::model::{AnthropicModel, CallObserver};
+use crate::model::{AnthropicModel, CallObserver, OpenAiCompatModel};
 use crate::now_utc;
 use crate::settings::check_timeout_s;
 use crate::state::{
@@ -60,16 +60,18 @@ pub fn start_gate(ctx: &Ctx) -> Result<Gate, FabrError> {
         return refuse("Setup is not complete, so finish the setup screens in the app before starting the agent.");
     }
     // `provider` and `local_base_url` are read straight from settings.toml;
-    // `settings_read` does not carry them. They default to anthropic / the
+    // `settings_read` does not carry them. They default to local and the
     // standard Ollama endpoint when absent.
     let (provider, local_base_url) = read_provider(&ctx.settings_path());
-    let local = provider == "local";
-    // The Anthropic key is only required when the Anthropic provider is in use.
-    // A local-only setup (Ollama / MLX) runs with no key at all.
-    let key = match read_secret(ctx, "anthropic_api_key") {
-        Some(key) => key,
-        None if local => String::new(),
-        None => return refuse("No Anthropic API key is saved, so enter it in the app's setup first."),
+    // Each key goes only to its own server: `anthropic_api_key` to Anthropic,
+    // and the optional `api_key` to the local one.
+    let key = if provider == "anthropic" {
+        match read_secret(ctx, "anthropic_api_key") {
+            Some(key) => key,
+            None => return refuse("No Anthropic API key is saved, so enter it in the app's setup first."),
+        }
+    } else {
+        read_secret(ctx, "api_key").unwrap_or_default()
     };
     if read.settings.model.trim().is_empty() {
         return refuse("No model is selected, so pick one in the app's setup first.");
@@ -98,7 +100,7 @@ pub fn start_gate(ctx: &Ctx) -> Result<Gate, FabrError> {
 }
 
 /// Read `provider` and `local_base_url` from settings.toml, each defaulted.
-/// A missing or unreadable file yields the anthropic / Ollama defaults.
+/// A missing or unreadable file yields the local / Ollama defaults.
 fn read_provider(settings_path: &Path) -> (String, String) {
     use crate::settings::{DEFAULT_LOCAL_BASE_URL, DEFAULT_PROVIDER};
     let doc = std::fs::read_to_string(settings_path).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
@@ -118,32 +120,29 @@ fn read_provider(settings_path: &Path) -> (String, String) {
 /// retry base is supplied after construction (see [`Runner::with_model_retry_base`]).
 struct ModelSpec {
     provider: String,
-    anthropic_url: String,
-    local_base_url: String,
+    base_url: String,
     key: Secret,
     model: String,
 }
 
 impl ModelSpec {
-    /// Build the backend the resolved provider selects. For `local`, the key is
-    /// attached only when present (Ollama needs none; LM Studio ignores it).
+    /// Build the Anthropic client or the OpenAI-compatible one, whose key is optional.
     fn build(&self, observer: CallObserver, retry_base: Option<Duration>) -> Box<dyn crate::model::Model + Send + Sync> {
-        if self.provider == "local" {
-            let mut m = crate::model::LocalModel::new(self.local_base_url.clone(), self.model.clone()).with_observer(observer);
-            if !self.key.is_empty() {
-                m = m.with_api_key(self.key.clone());
-            }
+        if self.provider == "anthropic" {
+            let mut m = AnthropicModel::new(self.key.clone(), self.model.clone()).with_base_url(&self.base_url).with_observer(observer);
             if let Some(base) = retry_base {
                 m = m.with_retry_base(base);
             }
-            Box::new(m)
-        } else {
-            let mut m = AnthropicModel::new(self.key.clone(), self.model.clone()).with_base_url(&self.anthropic_url).with_observer(observer);
-            if let Some(base) = retry_base {
-                m = m.with_retry_base(base);
-            }
-            Box::new(m)
+            return Box::new(m);
         }
+        let mut m = OpenAiCompatModel::new(self.base_url.clone(), self.model.clone()).with_observer(observer);
+        if !self.key.is_empty() {
+            m = m.with_api_key(self.key.clone());
+        }
+        if let Some(base) = retry_base {
+            m = m.with_retry_base(base);
+        }
+        Box::new(m)
     }
 }
 
@@ -179,8 +178,7 @@ impl Runner {
         let calls = CallLog::new(sink.clone(), fp.clone());
         let model_spec = ModelSpec {
             provider: gate.provider.clone(),
-            anthropic_url: ctx.anthropic_url.clone(),
-            local_base_url: gate.local_base_url.clone(),
+            base_url: if gate.provider == "anthropic" { ctx.anthropic_url.clone() } else { gate.local_base_url.clone() },
             key: gate.key.clone(),
             model: gate.model.clone(),
         };

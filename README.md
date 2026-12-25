@@ -1,5 +1,7 @@
 # Fabr
 
+> **Paused.** Fabr is not being developed at the moment. It still gets fixes. See [Status](#status) for what works.
+
 Fabr turns the todos next to your files into tasks that an agent defines, plans, runs and checks. It is for people who already organise their work in folders.
 
 ## Problem
@@ -10,15 +12,16 @@ Your todos live in one app and the files they are about live in another. Handing
 
 Fabr keeps every task as a Markdown file inside the folder it belongs to, and shows those folders as a tree. You type a title and press Enter to add a todo. Press Delegate and a fixed pipeline takes it from a one-line reminder to a checked result. It gathers the folder's context, defines the task and asks you what is missing. Then it plans, waits for your approval, executes, and evaluates the result against the assertions you approved. Three ideas hold it together.
 
-1. The file tree is the spine. Tasks, rules and knowledge are keyed by folder path, and a folder inherits from the folders above it.
+1. The file tree is the spine. Tasks and skills are keyed by folder path, and a folder inherits the skills of the folders above it.
 2. The outer loop is code and the model works inside one step at a time, so every gate can be tested and replayed.
 3. You keep the wheel. You can pause, suspend, complete or cancel a task at any time, and edit any section of it until execution starts.
 
 ## See it
 
 ```sh
+fabr init ~/notes
 fabr add ~/notes "write the release notes" --due 2026-11-01
-head -8 ~/notes/.fabric-space/tasks/2026-10-25-write-the-release-notes.md
+head -8 ~/notes/.fabric-space/tasks/*-write-the-release-notes.md
 ```
 
 ```
@@ -43,17 +46,19 @@ state: reminder
 
 ## Install
 
-Download the macOS build from https://github.com/maxdokukin/fabr/releases, open the `.dmg` and drag Fabr to Applications. The build is unsigned, so clear the quarantine flag once:
+Build it from source on macOS. You need Rust and Node 22.
 
 ```sh
-xattr -d com.apple.quarantine /Applications/Fabr.app
+cd app && npm ci && npm run tauri build
 ```
 
-Open Fabr. A 6-screen setup asks for a default folder, an Anthropic API key and a model. The agent runs in the background while the app is open.
+The app is written to `target/release/bundle/macos/Fabr.app`. The downloads on the upstream project's release page are a different version, see [License](#license).
 
-## Local-first (Ollama/MLX)
+A setup wizard asks for a provider, a default folder, a model and a Telegram bot. The bot cannot send or receive anything yet, but the wizard will not finish without it. To skip it, write the settings file by hand as [docs/LOCAL_FIRST_SETUP.md](docs/LOCAL_FIRST_SETUP.md) shows. The agent runs in the background while the app is open.
 
-Fabr runs fully local with no cloud key. The agent client speaks the OpenAI-compatible chat completions API, so Ollama (`http://localhost:11434/v1`) and LM Studio / MLX (`http://localhost:1234/v1`) both work, selected by `local_base_url` in `~/.fabric-space/settings.toml`. Set `provider = "local"` and `model = "qwen2.5"`, pull a tool-calling model (`ollama pull qwen2.5`) and an embedding model for local memory (`ollama pull nomic-embed-text`); no `anthropic_api_key` is needed in local mode. Full copy-pasteable guide, connector auth, and the honest gaps list: [docs/LOCAL_FIRST_SETUP.md](docs/LOCAL_FIRST_SETUP.md).
+## Model
+
+Fabr uses a local model by default: any server that speaks the OpenAI chat completions API, such as Ollama, LM Studio or MLX. No cloud key is needed. Choose Anthropic in the wizard to use Claude instead. Each key is sent only to its own server. Setup, connectors and gaps are in [docs/LOCAL_FIRST_SETUP.md](docs/LOCAL_FIRST_SETUP.md).
 
 ## Usage
 
@@ -65,7 +70,13 @@ Follow folders on another machine: add an ssh source in Settings. You open, run 
 
 ## Status
 
-The pipeline runs end to end today. Define, plan and approval work, with an auto mode that skips the tap. The tool loop has 4 tools that stay inside the task's folder: read any file, list, write Markdown, make a folder. The evaluator is a model with a fresh context that judges each assertion from the evidence. Pause, suspend, complete, cancel, redo and per-section edits work, and ssh sources are read and written.
+Working in the tests, with fake models: the pipeline from reminder to a checked result, questions, approval, auto mode, pause, suspend, complete, cancel and redo, and tasks on ssh sources. The base tool set reads any file in the task's folder, lists, writes Markdown and makes folders. The evaluator is a model with a fresh context that judges each assertion from the evidence. An action with an outside effect, such as sending mail, needs a second approval.
+
+`fabr lantern` and `fabr steer` show and steer the decisions behind a run. They are newer than the rest and have had the least use.
+
+Not verified on this version: a full run with a live local model or with Claude. The last recorded live runs are from October 25, 2026, on an earlier version ([docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)).
+
+Not built: running tasks in an isolated sandbox, learning from answers, Telegram messages and the personal data bank.
 
 ## Sponsors
 
@@ -83,15 +94,13 @@ What ran on `unified-integration` on 2026-10-25:
 
 Fo discovered five private account tools and called none. Visa, Figma, Microsoft, and Atlassian Forge are not integrated. Anthropic is the model client. Track eligibility is unverified. Details: [docs/SPONSOR_TRACKS.md](docs/SPONSOR_TRACKS.md), [docs/DEMO.md](docs/DEMO.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md), [docs/sponsor-evidence.md](docs/sponsor-evidence.md).
 
-Next, execution moves to an isolated sandbox that runs a coding harness with a fixed tool set. Learning from answers, Telegram and the personal data bank are designed and not built.
-
 ---
 
 ## Development
 
 ```sh
 cargo test --workspace
-cd app && npm install && npm test
+cd app && npm ci && npm test && npm run check
 cargo run -p fabr -- serve        # web UI on loopback
 cd app && npm run tauri build     # macOS bundles
 ```
@@ -102,4 +111,4 @@ cd app && npm run tauri build     # macOS bundles
 
 ## License
 
-MIT, see [LICENSE.txt](LICENSE.txt).
+This copy is released under the MIT license with the teammate's approval, see [LICENSE.txt](LICENSE.txt). It started from [maxdokukin/fabr](https://github.com/maxdokukin/fabr), which is licensed under GPL-3.0. Later commits from that project are not included here, and must not be copied in: they are GPL-3.0 only.

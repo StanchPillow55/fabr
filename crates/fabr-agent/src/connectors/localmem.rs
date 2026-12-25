@@ -69,11 +69,19 @@ pub fn global_embeddings_path() -> Result<PathBuf, FabrError> {
 }
 
 fn base_url() -> String {
-    std::env::var("FABR_LOCAL_BASE_URL").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+    std::env::var("FABR_LOCAL_BASE_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
 }
 
 fn embed_model() -> String {
-    std::env::var("FABR_EMBED_MODEL").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_EMBED_MODEL.to_string())
+    std::env::var("FABR_EMBED_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_EMBED_MODEL.to_string())
 }
 
 /// A stable id for a memory keyed by its trimmed, lowercased text.
@@ -139,8 +147,7 @@ pub fn recall_log(recalled: &[Recalled]) -> String {
     if recalled.is_empty() {
         return "localmem_recall source=local count=0".into();
     }
-    let parts: Vec<String> =
-        recalled.iter().map(|r| format!("id={} score={:.4} text={}", r.id, r.score, r.text)).collect();
+    let parts: Vec<String> = recalled.iter().map(|r| format!("id={} score={:.4} text={}", r.id, r.score, r.text)).collect();
     format!("localmem_recall source=local count={} {}", recalled.len(), parts.join("; "))
 }
 
@@ -181,10 +188,14 @@ fn embed(text: &str) -> Result<Vec<f32>, FabrError> {
 /// (`{"embedding": [..]}`) or the OpenAI-compatible shape
 /// (`{"data": [{"embedding": [..]}]}`).
 fn parse_embedding(value: &Value) -> Result<Vec<f32>, FabrError> {
-    let array = value
-        .get("embedding")
-        .and_then(|v| v.as_array())
-        .or_else(|| value.get("data").and_then(|d| d.as_array()).and_then(|d| d.first()).and_then(|first| first.get("embedding")).and_then(|v| v.as_array()));
+    let array = value.get("embedding").and_then(|v| v.as_array()).or_else(|| {
+        value
+            .get("data")
+            .and_then(|d| d.as_array())
+            .and_then(|d| d.first())
+            .and_then(|first| first.get("embedding"))
+            .and_then(|v| v.as_array())
+    });
     let Some(array) = array else {
         return Err(FabrError::Remote("embedding response had no vector".into()));
     };

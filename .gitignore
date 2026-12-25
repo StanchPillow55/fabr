@@ -5,3 +5,15 @@ app/src-tauri/gen/
 *.log
 !fixtures/**/*.log
 .DS_Store
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+private_keys.json
+credentials.json
+service-account.json
+google_token.json
+.venv/
+venv/
+__pycache__/

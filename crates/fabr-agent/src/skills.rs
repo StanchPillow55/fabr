@@ -111,11 +111,7 @@ fn skills_in(dir: &Path) -> Vec<Skill> {
 /// the whole text becomes the body and the directory name backfills the name.
 fn parse_skill(text: &str, fallback_name: &str) -> Option<Skill> {
     let (fm, body) = split_front_matter(text);
-    let name = fm
-        .name
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| fallback_name.to_string());
+    let name = fm.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| fallback_name.to_string());
     let when_to_use = fm.when_to_use.unwrap_or_default().trim().to_string();
     let body = body.trim().to_string();
     if name.is_empty() {
@@ -195,11 +191,8 @@ mod tests {
 
     #[test]
     fn render_produces_a_context_block() {
-        let skills = vec![Skill {
-            name: "todos".into(),
-            when_to_use: "editing a TODO list".into(),
-            body: "Keep one task per line.".into(),
-        }];
+        let skills =
+            vec![Skill { name: "todos".into(), when_to_use: "editing a TODO list".into(), body: "Keep one task per line.".into() }];
         let block = render_skills(&skills);
         assert!(block.starts_with("### Applicable skills\n"), "{block}");
         assert!(block.contains("- todos — when to use: editing a TODO list"), "{block}");

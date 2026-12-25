@@ -16,6 +16,8 @@ const KEY: &str = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKE-x9Qa";
 struct Fake {
     url: String,
     bodies: Arc<Mutex<Vec<String>>>,
+    /// Path, x-api-key and authorization of every request.
+    heads: Arc<Mutex<Vec<(String, String, String)>>>,
     questions: Arc<AtomicUsize>,
     status: Arc<AtomicUsize>,
     script: Arc<Mutex<VecDeque<u16>>>,
@@ -29,6 +31,8 @@ impl Fake {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
         let bodies = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let h = heads.clone();
         let questions = Arc::new(AtomicUsize::new(questions));
         let status = Arc::new(AtomicUsize::new(200));
         let script = Arc::new(Mutex::new(VecDeque::<u16>::new()));
@@ -41,6 +45,11 @@ impl Fake {
                 let mut body = String::new();
                 std::io::Read::read_to_string(req.as_reader(), &mut body).unwrap();
                 b.lock().unwrap().push(body.clone());
+                let native = req.url() == "/v1/messages";
+                let head = |name: &'static str| {
+                    req.headers().iter().find(|x| x.field.equiv(name)).map(|x| x.value.to_string()).unwrap_or_default()
+                };
+                h.lock().unwrap().push((req.url().to_string(), head("x-api-key"), head("authorization")));
                 let code = sc.lock().unwrap().pop_front().unwrap_or(s.load(Ordering::SeqCst) as u16);
                 let text = if code != 200 {
                     format!("bad key {KEY} in x-api-key: {KEY}")
@@ -51,17 +60,24 @@ impl Fake {
                     }
                     let question = if asked { json!("Which filename?") } else { json!(null) };
                     let inner = json!({"spec": "write greet.md", "success": "greet.md exists", "assertions": [{"id": "a1", "text": "greet.md exists"}], "question": question});
-                    json!({"content": [{"type": "text", "text": inner.to_string()}], "usage": {"input_tokens": 120, "output_tokens": 45}})
+                    json!({"choices": [{"message": {"role": "assistant", "content": inner.to_string()}}], "usage": {"prompt_tokens": 120, "completion_tokens": 45}})
                         .to_string()
                 } else {
                     let inner = json!({"spec": "write greet.md", "success": "greet.md exists", "plan": "1. write it", "assertions": [{"id": "a1", "text": "greet.md exists"}],
                         "plan_meta": {"reversibility": "reversible", "tools": ["write_file"], "checks": [{"cmd": "test", "args": ["-f", "greet.md"]}]}});
-                    json!({"content": [{"type": "text", "text": inner.to_string()}], "usage": {"input_tokens": 300, "output_tokens": 80}})
+                    json!({"choices": [{"message": {"role": "assistant", "content": inner.to_string()}}], "usage": {"prompt_tokens": 300, "completion_tokens": 80}})
                         .to_string()
+                };
+                // The Anthropic API puts the same text in another shape.
+                let text = if native && code == 200 {
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    json!({"content": [{"type": "text", "text": v["choices"][0]["message"]["content"]}], "usage": {"input_tokens": 7, "output_tokens": 3}}).to_string()
+                } else {
+                    text
                 };
                 let text = if ct.load(Ordering::SeqCst) && code == 200 {
                     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-                    v["stop_reason"] = json!("max_tokens");
+                    v["choices"][0]["finish_reason"] = json!("length");
                     v.to_string()
                 } else {
                     text
@@ -72,7 +88,7 @@ impl Fake {
                 let _ = req.respond(resp);
             }
         });
-        Fake { url, bodies, questions, status, script, cut, stop, handle: Some(handle) }
+        Fake { url, bodies, heads, questions, status, script, cut, stop, handle: Some(handle) }
     }
 
     fn calls(&self) -> usize {
@@ -105,14 +121,13 @@ fn env(url: &str, completed: bool, key: Option<&str>, model: &str) -> Env {
     std::fs::write(
         space.join("settings.toml"),
         format!(
-            "default_folder = \"{}\"\nmodel = \"{model}\"\nheartbeat_interval_s = 10\n\n[setup]\ncompleted_steps = [\"folder\", \"api_key\", \"model\"]\ncompleted = {completed}\n",
+            "default_folder = \"{}\"\nmodel = \"{model}\"\nlocal_base_url = \"{url}\"\nheartbeat_interval_s = 10\n\n[setup]\ncompleted_steps = [\"folder\", \"api_key\", \"model\"]\ncompleted = {completed}\n",
             proj.display()
         ),
     )
     .unwrap();
-    std::fs::write(space.join("secrets.toml"), key.map(|k| format!("anthropic_api_key = \"{k}\"\n")).unwrap_or_default()).unwrap();
-    let mut ctx = Ctx::new(&home);
-    ctx.anthropic_url = url.to_string();
+    std::fs::write(space.join("secrets.toml"), key.map(|k| format!("api_key = \"{k}\"\n")).unwrap_or_default()).unwrap();
+    let ctx = Ctx::new(&home);
     Env { tmp, ctx, proj }
 }
 
@@ -176,11 +191,55 @@ fn refuses(e: &Env, needle: &str) {
     assert_eq!(err.matches(". ").count() + err.matches('\n').count(), 0, "one sentence: {err}");
 }
 
+/// Plan one task with both keys saved and return the requests that were made.
+fn heads_for(provider: &str) -> Vec<(String, String, String)> {
+    let fake = Fake::new(0);
+    let mut e = ready(&fake);
+    let settings = std::fs::read_to_string(e.ctx.settings_path()).unwrap();
+    let mut settings = format!("provider = \"{provider}\"\n{settings}");
+    if provider == "anthropic" {
+        e.ctx.anthropic_url = fake.url.clone();
+        settings = settings.replace(&fake.url, "http://127.0.0.1:1");
+    }
+    std::fs::write(e.ctx.settings_path(), settings).unwrap();
+    std::fs::write(e.ctx.space().join("secrets.toml"), format!("anthropic_api_key = \"{KEY}\"\napi_key = \"local-key\"\n")).unwrap();
+    let path = new_record(&e, "say hi");
+    edit(&path, |r| r.requests.delegate = true);
+    let (mut r, _) = runner(&e);
+    r.start().unwrap();
+    r.tick();
+    r.shutdown(true);
+    assert_eq!(load(&path).step, Some(Step::Approve), "{}", load(&path).log);
+    let heads = fake.heads.lock().unwrap().clone();
+    assert!(!heads.is_empty());
+    heads
+}
+
+#[test]
+fn each_provider_gets_only_its_own_key() {
+    for (path, api_key, auth) in heads_for("anthropic") {
+        assert_eq!((path.as_str(), api_key.as_str(), auth.as_str()), ("/v1/messages", KEY, ""));
+    }
+    for (path, api_key, auth) in heads_for("local") {
+        assert_eq!((path.as_str(), api_key.as_str(), auth.as_str()), ("/v1/chat/completions", "", "Bearer local-key"));
+    }
+}
+
+#[test]
+fn anthropic_without_a_key_is_refused() {
+    let e = env("http://127.0.0.1:1", true, None, "claude-sonnet-5-5");
+    let settings = std::fs::read_to_string(e.ctx.settings_path()).unwrap();
+    std::fs::write(e.ctx.settings_path(), format!("provider = \"anthropic\"\n{settings}")).unwrap();
+    refuses(&e, "API key");
+}
+
 #[test]
 fn start_gate_refuses_without_setup() {
     refuses(&env("http://127.0.0.1:1", false, Some(KEY), "claude-sonnet-5-5"), "Setup is not complete");
-    refuses(&env("http://127.0.0.1:1", true, None, "claude-sonnet-5-5"), "API key");
     refuses(&env("http://127.0.0.1:1", true, Some(KEY), ""), "model");
+    let e_bad_folder = env("http://127.0.0.1:1", true, Some(KEY), "claude-sonnet-5-5");
+    std::fs::remove_dir_all(&e_bad_folder.proj).unwrap();
+    refuses(&e_bad_folder, "does not exist");
     let e = env("http://127.0.0.1:1", true, Some(KEY), "claude-sonnet-5-5");
     std::fs::remove_file(e.ctx.settings_path()).unwrap();
     refuses(&e, "Setup has not been started");

@@ -1,6 +1,6 @@
 # Waves
 
-Four waves, poured in order. Wave 1 is the foundation. The rule that protects it: a later wave fills slots that wave 1 left and does not change a file format. A format change needs the owner and a new schema number. Schema 4 shows the rule bends, always by owner decision (see `DECISIONS.md`).
+Four waves, poured in order. Wave 1 is the foundation. The rule that protects it: a later wave fills slots that wave 1 left and does not change a file format. A format change needs the owner and a new schema number. Schemas 4 to 6 show the rule bends, always by owner decision (see `DECISIONS.md`).
 
 Where a feature goes, the first yes wins.
 
@@ -14,21 +14,7 @@ Where a feature goes, the first yes wins.
 
 Goal: one task goes from reminder to succeeded through Telegram, with a grant, a fill and an audit entry, and a restart mid-run resumes.
 
-| Item | Status |
-|---|---|
-| Settings, secrets, six-screen setup wizard | built |
-| Task record: six states, flags, atomic writes with flock, validation | built |
-| GUI: tree, delegate, answers, approval, agents sheet | built |
-| Orchestrator with resume, one running task per node, registry and heartbeat | built |
-| Definer, planner | built (model calls) |
-| Executor, evaluator | stubs: three file tools, allowlisted checks |
-| Notifier | stub: events log only |
-| Context gatherer | stub: no folder-chain walk |
-| Telegram bot, transport and buttons | planned |
-| Task index | planned; the app polls a stamp |
-| Knowledge files, rules and preferences editors | planned |
-| Data bank, fill at the sink, audit log, payment refusal | planned |
-| Learner (capture only) | stub |
+What is built is listed in `ARCHITECTURE.md`. Still open from this wave: Telegram transport, task index, knowledge editors, data bank with fill and audit log, and the learner.
 
 Exit test on a fresh machine: finish setup, hand-write a reminder and delegate it. Answer one batched question on Telegram, then approve plan, assertions and grants in one tap. The executor fills address fields on a web form and every assertion passes. The notice arrives on Telegram and in the app. A kill during execute resumes, and the audit log has one line per filled field.
 

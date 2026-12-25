@@ -217,6 +217,8 @@ mod tests {
 
         // Back-compat: plain DemoTools cannot read above the node.
         let plain = DemoTools;
-        assert!(plain.call(&node, &ToolCall { name: "read_file".into(), path: "../above.md".into(), content: None, params: None }).is_err());
+        assert!(
+            plain.call(&node, &ToolCall { name: "read_file".into(), path: "../above.md".into(), content: None, params: None }).is_err()
+        );
     }
 }

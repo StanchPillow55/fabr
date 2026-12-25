@@ -1,6 +1,6 @@
 # The format contract
 
-The agent backend (`crates/fabr-agent`), the core (`crates/fabr-core`) and the app talk through files. The one exception is the setup checks, which run as a local command with JSON on stdout. This file says which files exist, who writes each field, and the protocols on top. Schema 4, as of 0.4.0. The code is the source of truth. Where this file and the code differ, the code wins, and this file should be fixed: field truth is `crates/fabr-core/src/taskrec.rs`, registry truth is `crates/fabr-agent/src/board.rs`. The ten fixtures in `fixtures/` are the contract in executable form, and a change to the record changes them in the same commit.
+The agent backend (`crates/fabr-agent`), the core (`crates/fabr-core`) and the app talk through files. The one exception is the setup checks, which run as a local command with JSON on stdout. This file says which files exist, who writes each field, and the protocols on top. Schema 6, as of 0.9.0. The code is the source of truth. Where this file and the code differ, the code wins, and this file should be fixed: field truth is `crates/fabr-core/src/taskrec.rs`, registry truth is `crates/fabr-agent/src/board.rs`. The ten fixtures in `fixtures/` are the contract in executable form, and a change to the record changes them in the same commit.
 
 ## Paths
 
@@ -15,17 +15,17 @@ The agent backend (`crates/fabr-agent`), the core (`crates/fabr-core`) and the a
 | `<folder>/.fabric-space/tasks.lock` | flock target | any record writer | any record writer |
 | `<folder>/.fabr/meta.toml` | TOML | app, CLI | app, CLI |
 
-`.fabr/` holds only `meta.toml` (node settings). A `.todo` file in it is a leftover that `fabr import` converts. Remote ssh nodes list their tasks read-only through the snapshot. Planned and not in code: `data-bank/` (vault, policy, audit log), `.agents/` rule and learned files, `proposals.yaml`, `index.sqlite`.
+`.fabr/` holds only `meta.toml` (node settings). A `.todo` file in it is a leftover that `fabr import` converts. Tasks on ssh sources are read and written over ssh. Planned and not in code: `data-bank/` (vault, policy, audit log), `.agents/` rule and learned files, `proposals.yaml`, `index.sqlite`.
 
 Human-edited files are TOML or markdown and machine-written files are YAML. Timestamps are ISO 8601 UTC with a `Z`. A task id is `YYYY-MM-DD-<slug>`, and the record file is `<task_id>.md`. A task is identified by its full path. `path_tag` is the first 8 hex characters of the sha256 of the absolute record path.
 
 ## The task record
 
-YAML front matter, then five sections in this order: `## Context`, `## Spec`, `## Success`, `## Plan`, `## Log`. Schemas 2 and 3 still parse and are rewritten as 4.
+YAML front matter, then five sections in this order: `## Context`, `## Spec`, `## Success`, `## Plan`, `## Log`. Schemas 2 to 5 still parse and are rewritten as 6.
 
 | Field | Writer | Meaning |
 |---|---|---|
-| `schema` | creator | `4` |
+| `schema` | creator | `6` |
 | `id`, `title` | creator, user | one line each |
 | `due` | user | none, a date `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` |
 | `pri` | user | 0 to 3 |
@@ -36,11 +36,13 @@ YAML front matter, then five sections in this order: `## Context`, `## Spec`, `#
 | `suspended`, `suspend_until` | app | the task is shelved until the time passes; the runner clears both |
 | `source` | legacy | still parsed, nothing writes it |
 | `created_at`, `updated_at` | every writer updates `updated_at` | |
-| `requests` | app sets true, backend clears | `delegate`, `cancel`, `redelegate`, `pause`, `resume` |
+| `requests` | app sets true, backend clears | `delegate`, `cancel`, `redelegate`, `pause`, `resume`, `complete`, and `redo` with `define` or `plan` |
 | `question` | backend creates, app fills `answer` | see below |
 | `answers` | backend | answered questions, copied from the slot |
 | `grants` | backend `requested`, app `granted` | `granted` is a list of `{field, scope}`, scope `task`, `project` or `always` |
-| `plan_meta` | backend | `reversibility`, `tools`, `assumptions`, `checks` (list of `{cmd, args}`) |
+| `plan_meta` | backend | `reversibility`, `tools`, `assumptions`, `checks` (list of `{cmd, args}`), `requires`, `bound_actions` (tool, params, destination, effect, grant) |
+| `final_confirm` | backend creates, app fills `status` | second approval, bound to one outside action |
+| `by`, `needs` | app, backend | who wrote each section; what the task is missing to run |
 | `assertions` | backend | `{id, text}`, the checkable form of the success definition |
 | `approval` | backend creates and sets `digest`; app sets `status`, `by`, `at`, `note` | status `pending`, `approved`, `refused`; `by` is `gui`, `telegram` or `auto` |
 | `verdict` | backend | `result` pass or fail, `at`, `items` of `{id, pass, evidence}` |
@@ -102,9 +104,9 @@ An entry is dead when `heartbeat_at` is older than three intervals. The app mark
 
 ## Settings, secrets and checks
 
-`settings.toml` keys the backend reads: `default_folder`, `model`, `heartbeat_interval_s` (default 10), `check_timeout_s` (default 60, at most 3600) and `[setup] completed_steps`. The backend starts when `completed_steps` has `folder`, `api_key` and `model`. The model ids are `claude-sonnet-5-5` (suggested) and `claude-haiku-5-5`; the code owns them (`setup.rs`). `secrets.toml` holds `anthropic_api_key` and `telegram_bot_token`, mode 600, never loaded into an agent context. Every model call is logged with a key fingerprint, and keys and tokens are redacted from every log line, event and record.
+`settings.toml` keys the backend reads: `default_folder`, `model`, `heartbeat_interval_s` (default 10), `check_timeout_s` (default 60, at most 3600) and `[setup] completed_steps`. Also `provider` (`local` by default, or `anthropic`) and `local_base_url`. The runner starts when `completed` is true, the folder exists, a model is set and, for `anthropic`, its key is saved. The wizard offers `claude-sonnet-5-5` and `claude-haiku-5-5` for Anthropic; a local model can have any name. `secrets.toml` holds `anthropic_api_key` (sent only to Anthropic), `api_key` (optional, sent only to the local server) and `telegram_bot_token`, mode 600, never loaded into an agent context. Every model call is logged with a key fingerprint, and keys and tokens are redacted from every log line, event and record.
 
-The setup wizard has six screens: default folder, API key, model, Telegram bot, Telegram link, done. Each passes its check before the next shows, and progress resumes. The checks are `fabr check folder <path>`, `fabr check api-key`, `fabr check model <id>`, `fabr check telegram-token` and `fabr telegram link`. Each prints one JSON object with `ok`, and on failure a `reason` the user can act on, and exits 1.
+The setup wizard has these screens: provider, default folder, API key (Anthropic only), model, Telegram bot, Telegram link, done. Each passes its check before the next shows, and progress resumes. The checks are `fabr check folder <path>`, `fabr check api-key`, `fabr check model <id>`, `fabr check telegram-token` and `fabr telegram link`. Each prints one JSON object with `ok`, and on failure a `reason` the user can act on, and exits 1.
 
 ## Check allowlist
 
@@ -118,4 +120,4 @@ The executor and the evaluator may run only the `{cmd, args}` pairs listed in `p
 
 ## Fixtures
 
-`fixtures/` holds ten complete trees: 01-reminder, 02-open-question, 03-choice-question, 04-awaiting-approval, 05-running, 06-waiting-mid-run, 07-succeeded, 08-failed, 09-redelegated-pair and 10-registry. Their records are `schema: 2`, which tests the upgrade path.
+`fixtures/` holds twelve complete trees: 01-reminder, 02-open-question, 03-choice-question, 04-awaiting-approval, 05-running, 06-waiting-mid-run, 07-succeeded, 08-failed, 09-redelegated-pair, 10-registry, 11-paused and 12-suspended. Their records are `schema: 4`, which tests the upgrade path.

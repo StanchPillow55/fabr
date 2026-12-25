@@ -249,8 +249,7 @@ pub fn calendar_list(time_min: &str, time_max: &str, limit: usize) -> Result<Str
     let token = access_token().ok_or_else(|| missing_token_error("calendar_list"))?;
     let limit = clamp_limit(limit, 20);
     let limit_s = limit.to_string();
-    let mut params: Vec<(&str, &str)> =
-        vec![("singleEvents", "true"), ("orderBy", "startTime"), ("maxResults", &limit_s)];
+    let mut params: Vec<(&str, &str)> = vec![("singleEvents", "true"), ("orderBy", "startTime"), ("maxResults", &limit_s)];
     let tmin = time_min.trim();
     let tmax = time_max.trim();
     if !tmin.is_empty() {
@@ -421,11 +420,7 @@ fn plain_part(part: &Value) -> Option<String> {
 }
 
 fn event_time(event: &Value, key: &str) -> String {
-    event
-        .get(key)
-        .and_then(|v| v.get("dateTime").or_else(|| v.get("date")).and_then(|x| x.as_str()))
-        .unwrap_or("")
-        .to_string()
+    event.get(key).and_then(|v| v.get("dateTime").or_else(|| v.get("date")).and_then(|x| x.as_str())).unwrap_or("").to_string()
 }
 
 fn clamp_limit(limit: usize, default: usize) -> usize {
